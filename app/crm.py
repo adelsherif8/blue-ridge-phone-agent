@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from loguru import logger
 
+from app import alerts
 from app.util import mask_phone
 
 BASE = "https://api.hubapi.com"
@@ -140,7 +141,7 @@ class CRMSync:
     """Runs CRM writes for one call in the background, one at a time, and records the outcome.
 
     A booking followed by a quick change must not race (two meetings), so syncs are serialized.
-    Failures are logged and kept in `results`; the caller is never told about CRM errors.
+    Failures are kept in `results` and sent to the office (app/alerts.py); the caller is never told about CRM errors.
     """
 
     def __init__(self, crm: HubSpot | None):
@@ -159,7 +160,8 @@ class CRMSync:
                 self.results.append({"job_id": job.job_id, "ok": True, **await self.crm.sync_job(job)})
             except Exception as e:  # keep the call alive whatever HubSpot does
                 logger.error(f"CRM sync failed for {job.job_id}: {e}")
-                self.results.append({"job_id": job.job_id, "ok": False, "error": str(e)[:300]})
+                self.results.append({"job_id": job.job_id, "ok": False, "error": str(e)[:300],
+                                     "alerted": await alerts.crm_failed(job, e)})
 
     async def drain(self) -> list[dict]:
         if self.tasks:

@@ -76,7 +76,7 @@ class CallLog:
             "transcript": red.redact_obj(transcript),
             "tool_calls": red.redact_obj(tool_calls),
             "transfer": red.redact_obj(transfer),
-            "crm": [{k: v for k, v in r.items() if k in ("job_id", "ok", "contact_created", "error")} for r in crm],
+            "crm": [{k: v for k, v in r.items() if k in ("job_id", "ok", "contact_created", "error", "alerted")} for r in crm],
             "tts_chars": sum(len(t["text"]) for t in transcript if t["role"] == "assistant"),
         }
         out = Path(os.getenv("CALL_LOG_DIR", "data/calls")) / datetime.now().strftime("%Y-%m-%d")

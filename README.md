@@ -16,7 +16,8 @@ No Retell or Vapi: the audio pipeline, telephony, tools, CRM sync and transfer l
   without checking the day first, no second booking on the same call, no changing someone else's job.
 - **Syncs to HubSpot.** Each booking finds or creates the contact by phone number and creates a meeting
   linked to it (association type 200), with the right time window in UTC. Reschedules move the meeting.
-  Calls to HubSpot run in the background so the caller never waits on the CRM.
+  Calls to HubSpot run in the background so the caller never waits on the CRM. If a booking still fails to
+  sync after retries, the office gets an alert (`ALERT_WEBHOOK_URL`) with the job id and visit time to add by hand.
 - **Transfers live calls.** `transfer_to_human(reason, summary)` speaks one hold line, then redirects the
   call with Twilio `calls.update` to `<Dial>` the on-call number. The person who answers hears a short
   whisper with the reason and summary first. If nobody answers, the caller is offered a callback and it
@@ -69,7 +70,7 @@ and one scenario's board setup was not applied on the server), 1 was a network d
 plus rule checks (reply length, digits read as numbers, one question per turn, check before booking,
 correct transfer reason). The last three runs passed 56, 56 and 57 of 57.
 
-**Unit tests.** 98 tests: schedule and guardrails, phone and day parsing, HubSpot client against a fake
+**Unit tests.** 101 tests: schedule and guardrails, phone and day parsing, HubSpot client against a fake
 API, transfer TwiML and serializer, Twilio signature checks, PII redaction. CI runs them on every push.
 
 ### Voice cost
