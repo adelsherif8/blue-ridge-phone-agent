@@ -34,7 +34,7 @@ def twiml(**kw):
 # --- TwiML ---------------------------------------------------------------
 
 def test_transfer_says_one_line_then_dials_the_verified_number():
-    root = twiml()
+    root = twiml(reason="caller_request")
     say, dial = list(root)
     assert say.tag == "Say" and say.text == HOLD_LINE
     assert dial.tag == "Dial" and dial.get("callerId") == "+15555550100" and dial.get("timeout") == "25"
@@ -156,3 +156,14 @@ def test_transfer_unavailable_without_a_number():
     from app.schedule import Board
     r = Tools(Board()).run("transfer_to_human", {"reason": "caller_request", "summary": "wants owner"})
     assert r["status"] == "Unavailable" and "callback" in r["reason"]
+
+
+def test_caller_hears_the_safety_line_even_if_the_model_skipped_it():
+    def said(reason):
+        xml = transfer_twiml(public_url="https://x.example", to_number="+15550001111", from_number="+15550002222",
+                             reason=reason, summary="s", caller_id=None)
+        return ET.fromstring(xml).find("Say").text
+    assert said("safety").index("get out now") < said("safety").index("Connecting you")
+    assert "nine one one" in said("safety")
+    assert "main water valve" in said("emergency")
+    assert said("stuck") == said("caller_request") == HOLD_LINE

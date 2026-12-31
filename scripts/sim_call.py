@@ -26,6 +26,7 @@ from openai import AsyncOpenAI
 from twilio.request_validator import RequestValidator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from app.llm import chat_params  # noqa: E402
 from evals.scenarios import SCENARIOS  # noqa: E402
 
 load_dotenv(".env")
@@ -162,7 +163,7 @@ async def converse(lines, caller_msgs, bot_turn, send):
             heard = await bot_turn()
             lines.append(("AGENT", heard or "(silence)"))
             caller_msgs.append({"role": "user", "content": heard or "(silence on the line)"})
-            c = await oai.chat.completions.create(model=os.getenv("CALLER_MODEL", "gpt-4.1-mini"), messages=caller_msgs, temperature=0.7)
+            c = await oai.chat.completions.create(messages=caller_msgs, **chat_params(os.getenv("CALLER_MODEL") or "gpt-6-luna", 0.7))
             said = c.choices[0].message.content or ""
             caller_msgs.append({"role": "assistant", "content": said})
             clean = said.replace("[HANGUP]", "").strip()

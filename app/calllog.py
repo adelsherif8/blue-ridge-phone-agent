@@ -16,6 +16,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from app.llm import model_name
 from app.redact import CallRedactor, self_named
 from app.util import mask_phone
 
@@ -69,7 +70,7 @@ class CallLog:
             "started_at": datetime.fromtimestamp(self.started, timezone.utc).isoformat(),
             "duration_secs": round(time.time() - self.started, 1),
             "ended_by": ended_by,
-            "model": os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
+            "model": model_name(),
             "tts_voice": os.getenv("DEEPGRAM_TTS_VOICE", "aura-2-thalia-en"),
             "first_speech_secs": self.first_speech_secs,
             "turns": self.turns,

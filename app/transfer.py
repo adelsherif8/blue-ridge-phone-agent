@@ -27,6 +27,11 @@ from pipecat.frames.frames import CancelFrame, EndFrame
 from pipecat.serializers.twilio import TwilioFrameSerializer
 
 HOLD_LINE = "Connecting you to our on-call team now. Please stay on the line."
+# Spoken by Twilio before the hold line, so the caller hears it even if the model transferred without saying it.
+SAFETY_LINES = {
+    "safety": "If you smell gas or you are in danger, get out now, and call nine one one from outside.",
+    "emergency": "If you can do it safely, shut off the main water valve.",
+}
 REASONS = ("caller_request", "emergency", "stuck", "safety")
 VOICE = "Polly.Joanna-Neural"
 
@@ -50,13 +55,17 @@ class TransferAwareTwilioSerializer(TwilioFrameSerializer):
         return await super().serialize(frame)
 
 
+def hold_line(reason: str) -> str:
+    return " ".join(x for x in (SAFETY_LINES.get(reason), HOLD_LINE) if x)
+
+
 def transfer_twiml(*, public_url: str, to_number: str, from_number: str, reason: str, summary: str,
                    caller_id: str | None) -> str:
     base = public_url.rstrip("/")
     q = urlencode({"reason": reason, "summary": summary[:200], "caller": caller_id or ""})
     return (
         '<?xml version="1.0" encoding="UTF-8"?><Response>'
-        f"<Say voice={quoteattr(VOICE)}>{escape(HOLD_LINE)}</Say>"
+        f"<Say voice={quoteattr(VOICE)}>{escape(hold_line(reason))}</Say>"
         f"<Dial callerId={quoteattr(from_number)} timeout=\"25\" action={quoteattr(f'{base}/transfer-status?{q}')}>"
         f"<Number url={quoteattr(f'{base}/whisper?{q}')}>{escape(to_number)}</Number>"
         "</Dial></Response>"

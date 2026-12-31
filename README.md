@@ -10,7 +10,7 @@ No Retell or Vapi: the audio pipeline, telephony, tools, CRM sync and transfer l
 ## What it does
 
 - **Answers the phone.** Twilio streams call audio over a WebSocket (Media Streams) to a Pipecat
-  pipeline: Deepgram speech-to-text, OpenAI `gpt-4.1-mini`, Deepgram Aura-2 voice.
+  pipeline: Deepgram speech-to-text, OpenAI `gpt-6-luna`, Deepgram Aura-2 voice.
 - **Books jobs.** Tools `check_slots`, `book_job`, `change_booking` and `request_callback` run against a
   schedule of three trucks and five two-hour windows. Guardrails in code, not just the prompt: no booking
   without checking the day first, no second booking on the same call, no changing someone else's job.
@@ -38,7 +38,7 @@ flowchart LR
     Twilio <-- "Media Streams WebSocket /ws" --> Pipeline
     subgraph Pipeline [Pipecat pipeline]
         direction LR
-        STT[Deepgram STT] --> LLM[OpenAI gpt-4.1-mini] --> TTS[Deepgram Aura-2]
+        STT[Deepgram STT] --> LLM[OpenAI gpt-6-luna] --> TTS[Deepgram Aura-2]
     end
     LLM -- tools --> Tools[Schedule tools + guardrails]
     Tools -- background --> HubSpot[(HubSpot contact + meeting)]
@@ -48,6 +48,10 @@ flowchart LR
 ```
 
 ## Results
+
+**The model changed on 2026-12-31.** OpenAI shuts `gpt-4.1-mini` down on 14 January 2027, so the bot now runs on
+`gpt-6-luna` with reasoning off. The voice test and latency table below were measured on `gpt-4.1-mini` and have not
+been repeated on the new model.
 
 All numbers below are measured. Calls are **simulated** (see limits): a script speaks Twilio's Media
 Streams protocol to the server, and an LLM plays the caller with Deepgram voices on both sides.
@@ -68,9 +72,14 @@ and one scenario's board setup was not applied on the server), 1 was a network d
 
 **Text test, 19 scenarios x 3 runs.** The same prompt and tools, with an LLM caller and a GPT-4.1 judge
 plus rule checks (reply length, digits read as numbers, one question per turn, check before booking,
-correct transfer reason). The last three runs passed 56, 56 and 57 of 57.
+correct transfer reason). The last three runs passed 56, 56 and 57 of 57 (on `gpt-4.1-mini`).
 
-**Unit tests.** 101 tests: schedule and guardrails, phone and day parsing, HubSpot client against a fake
+**Text test on `gpt-6-luna`, 19 scenarios x 2 runs (2026-12-31).** 38 of 38 passed the rule checks; the LLM judge was
+switched off for this run (`--no-judge`) to save cost. Getting there took two code changes: a tool call made in the same
+turn as a question is held until the caller answers, and the transfer line itself now gives the safety instruction,
+because the new model sometimes transferred a gas or burst-pipe call without saying it.
+
+**Unit tests.** 105 tests: schedule and guardrails, phone and day parsing, HubSpot client against a fake
 API, transfer TwiML and serializer, Twilio signature checks, PII redaction. CI runs them on every push.
 
 ### Voice cost
@@ -80,8 +89,8 @@ The bot spoke 460 characters per call on average (19 calls). At list prices on 2
 | Voice | Price | Per call |
 |---|---|---|
 | Deepgram Aura-2 (used) | $0.030 per 1,000 characters | about $0.014 |
-| OpenAI `tts-1` | $15 per million characters | about $0.007 |
-| OpenAI `gpt-4o-mini-tts` | about $0.015 per minute (token based) | about $0.008 |
+| OpenAI `tts-1` (shuts down 2027-01-06) | $15 per million characters | about $0.007 |
+| OpenAI `gpt-4o-mini-tts` (shuts down 2027-01-06) | about $0.015 per minute (token based) | about $0.008 |
 
 OpenAI voices are roughly half the price per call. This build uses Aura-2 because it ran on Deepgram's
 free credit and keeps speech-to-text and voice with one vendor. Swapping the voice is a one-line change

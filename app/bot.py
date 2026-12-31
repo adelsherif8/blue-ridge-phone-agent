@@ -14,6 +14,8 @@ from pipecat.frames.frames import (
     BotStoppedSpeakingFrame,
     FunctionCallResultProperties,
     TTSSpeakFrame,
+    LLMFullResponseStartFrame,
+    LLMTextFrame,
 )
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
@@ -37,10 +39,11 @@ from pipecat.observers.user_bot_latency_observer import UserBotLatencyObserver
 from app.calllog import CallLog
 from app.crm import CRMSync, HubSpot
 from app.facts import GREETING, SYSTEM_PROMPT, call_context
+from app.llm import chat_params, model_name
 from app.schedule import TZ
 from app.schedule import Board
 from app.state import BOARD
-from app.tools import FILLERS, NO_FILLER, TOOL_SPECS, Tools
+from app.tools import FILLERS, NO_FILLER, TOOL_SPECS, WAIT, Tools, acts_before_the_answer
 from app.transfer import TransferAwareTwilioSerializer, redirect_call, transfer_twiml
 from app.util import mask_phone
 
@@ -69,6 +72,19 @@ class SpeakingTracker(FrameProcessor):
             if not self.speaking and time.monotonic() - self.last_change >= settle:
                 return
             await asyncio.sleep(0.1)
+
+
+class ListeningLLM(OpenAILLMService):
+    """Remembers what the model has said in the current turn, so a tool call can be held back after a question."""
+
+    said = ""
+
+    async def push_frame(self, frame, direction=FrameDirection.DOWNSTREAM):
+        if isinstance(frame, LLMFullResponseStartFrame):
+            self.said = ""
+        elif isinstance(frame, LLMTextFrame):
+            self.said += frame.text
+        await super().push_frame(frame, direction)
 
 
 async def run_bot(transport, serializer, websocket, runner_args: RunnerArguments, call_sid: str,
@@ -110,12 +126,14 @@ async def run_bot(transport, serializer, websocket, runner_args: RunnerArguments
     logger.info(f"Call started, caller {mask_phone(caller_id)}")
 
     stt = DeepgramSTTService(api_key=os.environ["DEEPGRAM_API_KEY"])
-    llm = OpenAILLMService(
+    params = chat_params(model_name(), 0.3)
+    llm = ListeningLLM(
         api_key=os.environ["OPENAI_API_KEY"],
         settings=OpenAILLMService.Settings(
-            model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
+            model=params.pop("model"),
             system_instruction=SYSTEM_PROMPT,
-            temperature=0.3,
+            temperature=params.pop("temperature"),
+            extra=params,
         ),
     )
     tts = DeepgramTTSService(
@@ -124,8 +142,13 @@ async def run_bot(transport, serializer, websocket, runner_args: RunnerArguments
     )
 
     async def handle(params: FunctionCallParams):
-        result = tools.run(params.function_name, dict(params.arguments or {}))
-        quiet = result.get("status") == "Transferring"  # the hold line is Twilio's; Sam says nothing more
+        args = dict(params.arguments or {})
+        if acts_before_the_answer(llm.said, params.function_name, args):
+            result = WAIT
+        else:
+            result = tools.run(params.function_name, args)
+        # Transferring: the hold line is Twilio's. Wait: the caller has a question to answer. Sam says nothing more.
+        quiet = result.get("status") in ("Transferring", "Wait")
         await params.result_callback(result, properties=FunctionCallResultProperties(run_llm=not quiet))
 
     schemas = [FunctionSchema(name=s["name"], description=s["description"], properties=s["properties"],
@@ -138,7 +161,8 @@ async def run_bot(transport, serializer, websocket, runner_args: RunnerArguments
         # At most one filler per caller turn: chained tool calls inside one turn stay quiet.
         name = function_calls[0].function_name if function_calls else ""
         filler = FILLERS.get(name)
-        if filler and name not in NO_FILLER and time.monotonic() - last_filler[0] > 8:
+        asked = llm.said.rstrip().endswith("?")
+        if filler and not asked and name not in NO_FILLER and time.monotonic() - last_filler[0] > 8:
             last_filler[0] = time.monotonic()
             await service.push_frame(TTSSpeakFrame(filler, append_to_context=False))
 

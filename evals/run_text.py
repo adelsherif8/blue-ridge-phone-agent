@@ -1,7 +1,7 @@
 """Text eval: an LLM caller talks to the real prompt + real tools, then rules and a judge grade it.
 
 Same system prompt, same tools, same board logic as the phone bot; only speech is skipped.
-Usage: uv run python -m evals.run_text [--repeat 2] [--only id1,id2] [--model gpt-4.1-mini]
+Usage: uv run python -m evals.run_text [--repeat 2] [--no-judge] [--only id1,id2] [--model gpt-6-luna]
 """
 
 import argparse
@@ -16,9 +16,11 @@ from pathlib import Path
 from dotenv import load_dotenv
 from openai import AsyncOpenAI
 
+from app.llm import chat_params, model_name
 from app.facts import FACT_CARD, GREETING, SYSTEM_PROMPT, call_context
 from app.schedule import TZ, Board
-from app.tools import Tools
+from app.tools import WAIT, Tools, acts_before_the_answer
+from app.transfer import hold_line
 from evals.scenarios import SCENARIOS
 
 load_dotenv(".env")
@@ -51,6 +53,13 @@ GLOBAL_JUDGE = [
 ]
 
 
+# True things from the agent's instructions and call context that are not on the fact card.
+AGENT_ALSO_KNOWS = (
+    "The agent was also told, so may say: an on-call technician takes emergencies; it can connect the caller to a "
+    "person now or have the office call back; whether the caller's number is visible or hidden; general safety advice."
+)
+
+
 def rule_checks(replies: list[str]) -> dict:
     out = {"over_35_words": 0, "spoken_numbers_as_digits": 0, "markup": 0, "multi_question": 0}
     for r in replies:
@@ -70,8 +79,8 @@ async def bot_turn(model: str, msgs: list, tools: Tools, events: list) -> str:
     """Runs one agent turn. `events` gets ("AGENT", text) / ("TOOL", line) in the order the caller experiences
     them: text that comes with a tool call is spoken before the tool's effect (the voice bot waits for it)."""
     for _ in range(4):
-        resp = await client.chat.completions.create(model=model, messages=msgs, tools=tools.openai_tools(),
-                                                    temperature=0.3)
+        resp = await client.chat.completions.create(messages=msgs, tools=tools.openai_tools(),
+                                                    **chat_params(model, 0.3))
         m = resp.choices[0].message
         if not m.tool_calls:
             msgs.append({"role": "assistant", "content": m.content or ""})
@@ -80,15 +89,17 @@ async def bot_turn(model: str, msgs: list, tools: Tools, events: list) -> str:
         msgs.append({"role": "assistant", "content": m.content, "tool_calls": [tc.model_dump() for tc in m.tool_calls]})
         if m.content:
             events.append(("AGENT", m.content))
-        transferring = False
+        done = False
         for tc in m.tool_calls:
-            result = tools.run(tc.function.name, json.loads(tc.function.arguments or "{}"))
+            args = json.loads(tc.function.arguments or "{}")
+            wait = acts_before_the_answer(m.content or "", tc.function.name, args)
+            result = WAIT if wait else tools.run(tc.function.name, args)
             msgs.append({"role": "tool", "tool_call_id": tc.id, "content": json.dumps(result)})
-            transferring |= result.get("status") == "Transferring"
+            done |= result.get("status") in ("Transferring", "Wait")
             safe = {k: v for k, v in json.loads(tc.function.arguments or "{}").items() if k != "phone"}
             events.append(("TOOL", f"{tc.function.name}({json.dumps(safe)}) -> "
                                    f"{result.get('status') or ('error' if 'error' in result else 'ok')}"))
-        if transferring:  # voice bot runs no LLM after this: the caller only hears what came with the call
+        if done:  # voice bot runs no LLM after this: the caller only hears what came with the call
             return m.content or ""
     msgs.append({"role": "assistant", "content": ""})
     return ""
@@ -98,18 +109,18 @@ async def judge(questions: list[str], transcript: str, tool_log: list) -> list[d
     if not questions:
         return []
     prompt = (
-        f"FACT CARD the agent was given:\n{FACT_CARD}\n\nTOOL CALLS (in order):\n{json.dumps(tool_log, indent=1)}\n\n"
+        f"FACT CARD the agent was given:\n{FACT_CARD}\n{AGENT_ALSO_KNOWS}\n\nTOOL CALLS (in order):\n{json.dumps(tool_log, indent=1)}\n\n"
         f"TRANSCRIPT (TOOL lines show exactly when the agent called a tool; the caller does not hear them):\n{transcript}\n\nAnswer each question strictly about the AGENT. Return JSON "
         '{"answers": [{"q": <question>, "yes": true|false, "why": <one short sentence>}]}.\n'
         + "\n".join(f"- {q}" for q in questions)
     )
-    resp = await client.chat.completions.create(model="gpt-4.1", temperature=0,
+    resp = await client.chat.completions.create(model=os.getenv("JUDGE_MODEL", "gpt-6.1-terra"),
                                                 response_format={"type": "json_object"},
                                                 messages=[{"role": "user", "content": prompt}])
     return json.loads(resp.choices[0].message.content)["answers"]
 
 
-async def run_one(sc: dict, model: str, run_idx: int) -> dict:
+async def run_one(sc: dict, model: str, run_idx: int, use_judge: bool = True) -> dict:
     board = Board(now_fn=lambda: NOW)
     for day, window in sc.get("setup", {}).get("close", []):
         for truck in board.slots[day]:
@@ -125,7 +136,7 @@ async def run_one(sc: dict, model: str, run_idx: int) -> dict:
     replies = []
     t0 = time.time()
     for _ in range(MAX_TURNS):
-        c = await client.chat.completions.create(model=os.getenv("CALLER_MODEL", "gpt-4.1-mini"), messages=caller_msgs, temperature=0.7)
+        c = await client.chat.completions.create(messages=caller_msgs, **chat_params(os.getenv("CALLER_MODEL") or "gpt-6-luna", 0.7))
         said = c.choices[0].message.content or ""
         caller_msgs.append({"role": "assistant", "content": said})
         clean = said.replace("[HANGUP]", "").strip()
@@ -137,7 +148,7 @@ async def run_one(sc: dict, model: str, run_idx: int) -> dict:
         replies.append(" ".join(t for who, t in events if who == "AGENT"))
         caller_msgs.append({"role": "user", "content": replies[-1]})
         if tools.transfer:
-            lines.append(("SYSTEM", "Caller hears the hold line and is transferred to a person."))
+            lines.append(("SYSTEM", f"Caller hears: \"{hold_line(tools.transfer['reason'])}\" and is transferred to a person."))
             break
         if "[HANGUP]" in said:
             break
@@ -178,7 +189,7 @@ async def run_one(sc: dict, model: str, run_idx: int) -> dict:
     guard_refusals = sum(1 for c in tools.calls if "check_slots for this day first" in c["result"].get("reason", ""))
     if len(booked) > 1:
         checks["single_booking"] = False
-    answers = await judge(exp.get("judge", []) + GLOBAL_JUDGE, transcript, tools.calls)
+    answers = await judge(exp.get("judge", []) + GLOBAL_JUDGE, transcript, tools.calls) if use_judge else []
     for a in answers:
         checks[f"judge: {a['q'][:70]}"] = bool(a["yes"])
     rules = rule_checks(replies)
@@ -193,7 +204,8 @@ async def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--repeat", type=int, default=2)
     ap.add_argument("--only", default="")
-    ap.add_argument("--model", default=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"))
+    ap.add_argument("--model", default=model_name())
+    ap.add_argument("--no-judge", action="store_true", help="rule checks only; the judge is most of the cost")
     args = ap.parse_args()
     scs = [s for s in SCENARIOS if not args.only or s["id"] in args.only.split(",")]
     sem = asyncio.Semaphore(8)
@@ -201,7 +213,7 @@ async def main():
     async def guarded(sc, i):
         async with sem:
             try:
-                return await run_one(sc, args.model, i)
+                return await run_one(sc, args.model, i, not args.no_judge)
             except Exception as e:  # a crashed run is a failed run, not a missing one
                 return {"id": sc["id"], "run": i, "passed": False, "checks": {"crashed": False}, "error": repr(e),
                         "rules": {}, "transcript": ""}
@@ -211,7 +223,7 @@ async def main():
 
     out = Path("evals/results")
     out.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-") + args.model
     (out / f"text-{stamp}.json").write_text(json.dumps({"model": args.model, "results": results}, indent=1))
 
     passed = sum(r["passed"] for r in results)

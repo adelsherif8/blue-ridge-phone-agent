@@ -11,7 +11,8 @@ from app.schedule import Board
 TOOL_SPECS = [
     {
         "name": "check_slots",
-        "description": "List the open technician windows for today or tomorrow. Call before offering any time.",
+        "description": "List the open technician windows for today or tomorrow. Call it silently, with no spoken text in the same "
+                       "turn, and before naming any time. One call per day is enough; reuse the result.",
         "properties": {"day": {"type": "string", "enum": ["today", "tomorrow"]}},
         "required": ["day"],
     },
@@ -41,7 +42,8 @@ TOOL_SPECS = [
     },
     {
         "name": "transfer_to_human",
-        "description": "Transfer the live call to the on-call person. Use for: the caller wants a person now; an "
+        "description": "Transfer the live call to the on-call person. Use for: the caller has clearly said they want to be "
+                       "connected now (if you just offered a choice, wait for their answer first, do not call this yet); an "
                        "emergency (burst pipe, flooding, sewage, no water) after the safety advice; gas smell or danger "
                        "after the safety instructions; or when you cannot help after two tries. The system tells the "
                        "caller to hold; say nothing after calling it.",
@@ -67,6 +69,16 @@ TOOL_SPECS = [
 FILLERS = {"check_slots": "One sec, checking the board.", "book_job": "One sec, booking that in.",
            "request_callback": "One sec, noting that for the office.", "change_booking": "One sec, moving that."}
 NO_FILLER = {"transfer_to_human"}  # the transfer has its own hold line
+
+
+WAIT = {"status": "Wait", "reason": "You just asked the caller a question. Nothing was done. Wait for their answer."}
+
+
+def acts_before_the_answer(spoken: str, name: str, args: dict) -> bool:
+    """True when the model asks the caller something and calls a tool in the same turn. Emergencies go through."""
+    if name == "transfer_to_human" and args.get("reason") in ("safety", "emergency"):
+        return False
+    return spoken.rstrip().endswith("?")
 
 
 class Tools:
